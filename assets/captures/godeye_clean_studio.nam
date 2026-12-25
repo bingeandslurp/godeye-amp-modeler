@@ -1,0 +1,24 @@
+{
+    "version":  "0.5.4",
+    "architecture":  "Linear",
+    "metadata":  {
+                     "output_level_dbu":  12,
+                     "name":  "GodEye Clean Studio",
+                     "input_level_dbu":  12
+                 },
+    "sample_rate":  48000,
+    "config":  {
+                   "bias":  false,
+                   "receptive_field":  8
+               },
+    "weights":  [
+                    0.78,
+                    0.2,
+                    -0.05,
+                    0.03,
+                    -0.015,
+                    0.008,
+                    -0.004,
+                    0.002
+                ]
+}

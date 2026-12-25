@@ -1,0 +1,134 @@
+name: macOS CI (Build, Realtime Tests, AU/VST3 Validation)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-validate-macos:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install tools (cmake, ninja, llvm for RTSan, pluginval)
+        run: |
+          brew update
+          brew install cmake ninja llvm
+          curl -L -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip"
+          unzip -q pluginval.zip -d "$RUNNER_TEMP/pluginval"
+
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: godeye-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure Universal Build (arm64 + x86_64)
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DGODEYE_BUILD_TESTS=ON
+
+      - name: Build Standalone, AU, VST3 and Tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Run Unit & Zero-Allocation Tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run Clang RealtimeSanitizer (RTSan) Tests
+        run: |
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          if "$LLVM_BIN/clang++" --version; then
+            cmake -B build-rtsan -G Ninja \
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DCMAKE_C_COMPILER="$LLVM_BIN/clang" \
+              -DCMAKE_CXX_COMPILER="$LLVM_BIN/clang++" \
+              -DCMAKE_OSX_ARCHITECTURES="arm64" \
+              -DGODEYE_BUILD_TESTS=ON \
+              -DGODEYE_ENABLE_RTSAN=ON
+            cmake --build build-rtsan --target GodEyeTests --parallel
+            ./build-rtsan/GodEyeTests_artefacts/RelWithDebInfo/GodEyeTests || ./build-rtsan/GodEyeTests_artefacts/GodEyeTests
+          fi
+
+      - name: Inspect AU Info.plist Type & Codes
+        run: |
+          AU_PATH="build/GodEye_artefacts/Release/AU/GodEye.component"
+          if [ ! -d "$AU_PATH" ]; then
+            AU_PATH="build/GodEye_artefacts/AU/GodEye.component"
+          fi
+          echo "Found AU at: $AU_PATH"
+          /usr/libexec/PlistBuddy -c "Print :AudioComponents:0" "$AU_PATH/Contents/Info.plist"
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          rm -rf "$HOME/Library/Audio/Plug-Ins/Components/GodEye.component"
+          cp -R "$AU_PATH" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar || true
+
+      - name: Validate AU with auval (aumf Geam Gdey)
+        run: |
+          auval -a | grep -i "Geam" || true
+          auval -v aumf Geam Gdey
+
+      - name: Validate AU and VST3 with pluginval (strictness 5)
+        run: |
+          PLUGINVAL="$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval"
+          VST3_PATH="build/GodEye_artefacts/Release/VST3/GodEye.vst3"
+          if [ ! -d "$VST3_PATH" ]; then
+            VST3_PATH="build/GodEye_artefacts/VST3/GodEye.vst3"
+          fi
+          AU_PATH="$HOME/Library/Audio/Plug-Ins/Components/GodEye.component"
+          "$PLUGINVAL" --strictness-level 5 --validate-in-process --validate "$VST3_PATH"
+          "$PLUGINVAL" --strictness-level 5 --validate-in-process --validate "$AU_PATH"
+
+      - name: Verify Standalone Mic Entitlements & Universal Archs
+        run: |
+          APP_PATH="build/GodEye_artefacts/Release/Standalone/GodEye.app"
+          if [ ! -d "$APP_PATH" ]; then
+            APP_PATH="build/GodEye_artefacts/Standalone/GodEye.app"
+          fi
+          lipo -info "$APP_PATH/Contents/MacOS/GodEye"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP_PATH/Contents/Info.plist"
+          codesign -d --entitlements - "$APP_PATH" || true
+
+      - name: Package macOS DMG (and Codesign + Notarize when Apple Secrets are Configured)
+        env:
+          APPLE_DEVELOPER_IDENTITY: ${{ secrets.APPLE_DEVELOPER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          mkdir -p dist/GodEye-macOS
+          cp -R build/GodEye_artefacts/Release/Standalone/GodEye.app dist/GodEye-macOS/
+          cp -R build/GodEye_artefacts/Release/AU/GodEye.component dist/GodEye-macOS/
+          cp -R build/GodEye_artefacts/Release/VST3/GodEye.vst3 dist/GodEye-macOS/
+          cp LICENSE dist/GodEye-macOS/
+          cp -R LICENSES dist/GodEye-macOS/
+
+          if [ -n "$APPLE_DEVELOPER_IDENTITY" ]; then
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_DEVELOPER_IDENTITY" dist/GodEye-macOS/GodEye.component
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_DEVELOPER_IDENTITY" dist/GodEye-macOS/GodEye.vst3
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_DEVELOPER_IDENTITY" dist/GodEye-macOS/GodEye.app
+          fi
+
+          hdiutil create -volname "GodEye Amp Modeler" -srcfolder dist/GodEye-macOS -ov -format UDZO dist/GodEye-Amp-Modeler-macOS.dmg
+
+          if [ -n "$APPLE_DEVELOPER_IDENTITY" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
+            codesign --force --timestamp --sign "$APPLE_DEVELOPER_IDENTITY" dist/GodEye-Amp-Modeler-macOS.dmg
+            xcrun notarytool submit dist/GodEye-Amp-Modeler-macOS.dmg \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --wait
+            xcrun stapler staple dist/GodEye-Amp-Modeler-macOS.dmg
+          fi
+
+      - name: Upload macOS Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GodEye-macOS-Universal
+          path: dist/GodEye-Amp-Modeler-macOS.dmg

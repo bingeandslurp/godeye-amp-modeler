@@ -1,0 +1,7 @@
+build/
+build-*/
+.deps/
+CMakeUserPresets.json
+.DS_Store
+*.user
+*.xcuserstate

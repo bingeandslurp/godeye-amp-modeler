@@ -33,6 +33,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="12.0" \
             -DGODEYE_BUILD_TESTS=ON
 
       - name: Build Standalone, AU, VST3 and Tests
@@ -50,6 +51,7 @@ jobs:
               -DCMAKE_C_COMPILER="$LLVM_BIN/clang" \
               -DCMAKE_CXX_COMPILER="$LLVM_BIN/clang++" \
               -DCMAKE_OSX_ARCHITECTURES="arm64" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="12.0" \
               -DGODEYE_BUILD_TESTS=ON \
               -DGODEYE_ENABLE_RTSAN=ON
             cmake --build build-rtsan --target GodEyeTests --parallel
@@ -85,13 +87,19 @@ jobs:
           "$PLUGINVAL" --strictness-level 5 --validate-in-process --validate "$VST3_PATH"
           "$PLUGINVAL" --strictness-level 5 --validate-in-process --validate "$AU_PATH"
 
-      - name: Verify Standalone Mic Entitlements & Universal Archs
+      - name: Verify Standalone Mic Entitlements, Universal Archs & Min macOS
         run: |
           APP_PATH="build/GodEye_artefacts/Release/Standalone/GodEye.app"
           if [ ! -d "$APP_PATH" ]; then
             APP_PATH="build/GodEye_artefacts/Standalone/GodEye.app"
           fi
-          lipo -info "$APP_PATH/Contents/MacOS/GodEye"
+          AU_BIN="build/GodEye_artefacts/Release/AU/GodEye.component/Contents/MacOS/GodEye"
+          VST3_BIN="build/GodEye_artefacts/Release/VST3/GodEye.vst3/Contents/MacOS/GodEye"
+          for BIN in "$APP_PATH/Contents/MacOS/GodEye" "$AU_BIN" "$VST3_BIN"; do
+            echo "=== Checking $BIN ==="
+            lipo -info "$BIN"
+            vtool -show-build "$BIN"
+          done
           /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP_PATH/Contents/Info.plist"
           codesign -d --entitlements - "$APP_PATH" || true
 
